@@ -1,0 +1,483 @@
+---
+title: "Liver_Chirrosis_Project"
+author: "James DiLuca"
+date: "2025-09-17"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Loading Libraries & Data
+
+```{r}
+library(ggplot2)
+library(dplyr)
+library(ggridges)
+library(ggcorrplot)
+library(forecast)
+library(nnet)
+library(randomForest)
+library(rpart)
+library(caret)
+library(scutr)
+library(xgboost)
+
+#Laoding Data
+liver_data <- read.csv("C:/Users/james/Downloads/archive (6)/cirrhosis.csv")
+
+head(liver_data)
+
+```
+
+## Cleaning Data
+
+```{r}
+#Looking at how many missing values there are per column
+print(colSums(is.na(liver_data)))
+```
+
+```{r}
+# Removing NAs
+liver_data <- na.omit(liver_data)
+
+# Removing ID column
+liver_data <- subset(liver_data, select = -c(ID))
+
+# Total rows & columns in data
+dim(liver_data)
+
+# Turning Stage to Categorial
+liver_data$Stage <- gsub("^", "Stage ", liver_data$Stage)
+
+# Changing Age to Years
+liver_data$Age <- round(liver_data$Age/365, 1)
+
+```
+
+
+## Data Visualizaton
+
+```{r}
+
+
+#Age Distribution for Male & Females 
+
+ggplot(liver_data, aes(x=Age, y=Sex, fill=Sex))+
+   geom_density_ridges(alpha=0.8)+
+   theme_ridges()+
+   theme(panel.grid.major = element_blank(), 
+        panel.grid.minor = element_blank(), 
+        panel.border = element_blank(), 
+        panel.background = element_blank()) + 
+   theme(legend.position = "None")+
+   labs(title="Distribution of Age Among Sex")
+
+```
+
+
+```{r}
+# Correlation Matrix
+
+numerical_df <- liver_data[, sapply(liver_data, is.numeric)]
+                           
+ggcorrplot(cor(numerical_df))    
+
+```
+
+
+Bilirubin holds moderately strong positive correlations with Copper, SGOT, and Tryglicerides.
+
+
+```{r}
+# Examining Response Variable 
+table(liver_data$Stage)
+
+```
+
+```{r}
+
+# Creating Table to see Cirrhosis Stage by Status 
+stat_stage <- table(liver_data$Stage, liver_data$Status)
+
+print(stat_stage)
+```
+
+
+
+```{r}
+#Graphing Stage Distribution by Drug Type
+
+ggplot(liver_data, aes(x=Bilirubin, y=Status, fill=Status))+
+   geom_density_ridges(alpha=0.8)+
+   theme_ridges()+
+    theme(panel.grid.major = element_blank(), 
+        panel.grid.minor = element_blank(), 
+        panel.border = element_blank(), 
+        panel.background = element_blank()) + 
+   theme(legend.position = "None")+
+   labs(title="Distribution of Bilirubin By Status")
+
+```
+
+```{r}
+#Distribution of Cholestorol by Status
+ggplot(liver_data, aes(x=Cholesterol, y=Status, fill=Status))+
+   geom_density_ridges(alpha=0.8)+
+   theme_ridges()+
+    theme(panel.grid.major = element_blank(), 
+        panel.grid.minor = element_blank(), 
+        panel.border = element_blank(), 
+        panel.background = element_blank()) + 
+   theme(legend.position = "None")+
+   labs(title="Distribution of Cholesterol By Status")
+```
+
+
+
+```{r}
+# Bilirubin vs Copper Scatterplot
+ggplot(liver_data, aes(x=Bilirubin, y=Copper, color=Drug))+
+   geom_point()+
+    theme(panel.grid.major = element_blank(), 
+        panel.grid.minor = element_blank(), 
+        panel.border = element_blank(), 
+        panel.background = element_blank()) + 
+   theme(legend.position = "bottom")+
+   labs(x="Bilirubin", y="Copper", title="Bilirubin vs Copper")
+
+```
+
+```{r}
+# Prothrombin vs SGOT Level Scatterplot
+ggplot(liver_data, aes(x=Prothrombin, y=SGOT, color=Drug))+
+   geom_point()+
+    theme(panel.grid.major = element_blank(), 
+        panel.grid.minor = element_blank(), 
+        panel.border = element_blank(), 
+        panel.background = element_blank()) + 
+   theme(legend.position = "bottom")+
+   labs(x="Prothrombin", y="SGOT", title="Prothrombin vs SGOT Level")
+```
+
+
+```{r}
+# Boxplot of Stage vs Cholestorol
+ggplot(liver_data, aes(x=factor(Stage), y=Cholesterol, color=factor(Stage)))+
+  geom_boxplot(alpha=0.7)+
+  theme_bw()+
+  theme(panel.grid.major = element_blank(), 
+        panel.grid.minor = element_blank(), 
+        panel.border = element_blank(), 
+        panel.background = element_blank()) + 
+  labs(x="Cirrhosis Stage", y="Cholestorol", title="Cirrhosis Stage vs Cholestorol")
+```
+```{r}
+# Stage vs Copper 
+ggplot(liver_data, aes(x=factor(Stage), y=Copper, color=factor(Stage)))+
+  geom_boxplot(alpha=0.7)+
+  theme_bw()+
+  theme(panel.grid.major = element_blank(), 
+        panel.grid.minor = element_blank(), 
+        panel.border = element_blank(), 
+        panel.background = element_blank()) + 
+  labs(x="Cirrhosis Stage", y="Copper", title="Cirrhosis Stage vs Copper")
+
+```
+
+
+
+## Mutli-Class Classification Models 
+
+The following modeling techniques will be used for multi-class classification:
+
+- Logistic Regression
+- Classification tree 
+- Random Forest(bagging)
+- XGBoost
+
+```{r}
+
+#Looping through data to encode variables
+
+
+for (i in colnames(liver_data[,1:18])) {
+  if (is.character(liver_data[[i]])) {
+    liver_data[[i]] <- as.numeric(factor(liver_data[[i]])) - 1
+  }
+}
+
+# Changing Stage to factor 
+liver_data$Stage <- as.factor(liver_data$Stage)
+
+
+#Oversampling minority classes
+mod_data <- SCUT(liver_data, "Stage", oversample = oversample_smote)
+
+#Splititng data into train and test 
+set.seed(7)
+total_obs <- nrow(mod_data)
+train_data_indices <- sample(1:total_obs, 0.7*total_obs)
+train_data <- mod_data[train_data_indices,]
+test_data <- mod_data[-train_data_indices,]
+```
+
+
+
+```{r}
+#Logistic Regression
+
+#Train the model (Logistic Regression in this case)
+lr_model <- multinom(Stage ~ ., data = train_data)
+
+#Make predictions
+lr_preds <- predict(lr_model, test_data)
+
+#Creating table for matrix
+lrt <- table(lr_preds, test_data$Stage)
+
+#Evaluate the model
+confusionMatrix(lrt)
+```
+
+
+```{r}
+# Classification Tree 
+tree_mod <- rpart(Stage ~ ., data=train_data)
+
+# Predicting on test data
+tree_preds <- predict(tree_mod, test_data, type = "class")
+
+# Preparing Confusion Matrix
+trt <- table(tree_preds, test_data$Stage)
+
+confusionMatrix(trt)
+```
+
+
+
+
+```{r}
+# Random Forest
+
+rf_model <- randomForest(Stage ~ ., data = train_data, importance = TRUE, proximity = TRUE, mtry=18, ntree = 100)
+
+# Model results 
+print(rf_model)
+```
+
+
+```{r}
+rf_preds <- predict(rf_model, test_data)
+
+rft <- table(rf_preds, test_data$Stage)
+
+confusionMatrix(rft)
+```
+
+
+```{r}
+
+# Extract oob error
+oob_error <- rf_model$err.rate[,1] # Extract oob error
+
+# Create plot data
+plot_dat <- cbind.data.frame(rep(1:length(oob_error)), oob_error) 
+
+# Name plot data
+names(plot_dat) <- c("trees", "oob_error") 
+
+
+#Plotting Error Rate 
+
+ggplot(plot_dat, aes(x=trees, y=oob_error))+
+  geom_point(alpha = 0.5, color = "red")+
+  geom_smooth(color = "red")+
+  theme_bw()+
+  theme(panel.grid.major = element_blank(), 
+        panel.grid.minor = element_blank(), 
+        panel.border = element_blank(), 
+        panel.background = element_blank()) + 
+  labs(x="Trees", y="Error Rate", title="Error Rate vs Number of Trees")
+
+```
+
+
+The error rate seems to be on a downward trend approaching 100 trees. Lets try increasing number of trees to 500 and see what the results are. 
+
+
+```{r}
+# Increasing number of trees 
+rf_model_2 <- randomForest(Stage ~ ., data = train_data, importance = TRUE, proximity = TRUE, mtry=18, ntree = 500)
+
+
+# Extract oob error
+oob_error <- rf_model_2$err.rate[,1] # Extract oob error
+
+# Create plot data
+plot_dat <- cbind.data.frame(rep(1:length(oob_error)), oob_error) 
+
+# Name plot data
+names(plot_dat) <- c("trees", "oob_error") 
+
+# Plotting the Error Rate vs Trees
+ggplot(plot_dat, aes(x=trees, y=oob_error))+
+  geom_point(alpha = 0.5, color = "red")+
+  geom_smooth(color = "red")+
+  theme_bw()+
+  theme(panel.grid.major = element_blank(), 
+        panel.grid.minor = element_blank(), 
+        panel.border = element_blank(), 
+        panel.background = element_blank()) + 
+  labs(x="Trees", y="Error Rate", title="Error Rate vs Number of Trees")
+```
+
+```{r}
+
+rf2_preds <- predict(rf_model_2, test_data)
+
+rf2t <- table(rf2_preds, test_data$Stage)
+
+confusionMatrix(rf2t)
+
+
+```
+
+```{r}
+#Parameter tuning
+
+trees <- c(10, 25, 50, 100, 200, 300, 400, 500, 1000) # Create vector of possible tree sizes
+nodesize <- c(1, 10, 25, 50, 100, 200, 300, 400, 500, 1000) # Create vector of possible node sizes
+
+params <- expand.grid(trees, nodesize) # Expand grid to get data frame of parameter combinations
+
+names(params) <- c("trees", "nodesize") # Name parameter data frame
+res_vec <- rep(NA, nrow(params)) # Create vector to store accuracy results
+
+for(i in 1:nrow(params)){ # For each set of parameters
+  set.seed(987654) # Set seed for reproducability
+  final_mod <- randomForest(Stage ~. , # Set formula
+                      data=train_data, # Set data
+                      mtry = 18, # Set number of variables
+                      importance = FALSE,  # 
+                      ntree = params$trees[i], # Set number of trees
+                      nodesize = params$nodesize[i]) # Set node size
+  res_vec[i] <- 1 - final_mod$err.rate[nrow(final_mod$err.rate),1] # Calculate out of bag accuracy
+}
+```
+
+
+```{r}
+# Evaluating results 
+
+summary(res_vec)
+
+
+res_db <- cbind.data.frame(params, res_vec) # Join parameters and accuracy results
+names(res_db)[3] <- "oob_accuracy"
+
+# Best result
+best_acc <- res_db[which.max(res_db$oob_accuracy),] 
+print(best_acc)
+```
+
+
+```{r}
+rf_mod_3 <- randomForest(Stage ~., # Set tree formula
+                data = train_data, # Set dataset
+                mtry = 18, # Set number of variables 
+                ntree = best_acc$trees, # Set number of trees
+                nodesize = best_acc$nodesize) # Set node size
+
+
+# Final Random Forest Predictions
+
+rf3_preds <- predict(rf_mod_3, test_data)
+
+rf3t <- table(rf3_preds, test_data$Stage)
+
+confusionMatrix(rf3t)
+```
+
+
+```{r}
+#Setting XG Boost Matrix
+
+#Returning Response variable to numeric using regex
+
+train_data$Stage <- gsub("\\b\\w+\\s+(?=\\d)", "", train_data$Stage, perl = TRUE)
+
+test_data$Stage <- gsub("\\b\\w+\\s+(?=\\d)", "", test_data$Stage, perl = TRUE)
+
+
+#Creating Train & Test Matrixes
+
+dtrain <- xgb.DMatrix(data = as.matrix(train_data[,1:18]), label = as.numeric(train_data$Stage) - 1)
+
+
+dtest <- xgb.DMatrix(data = as.matrix(test_data[,1:18]), label = as.numeric(test_data$Stage) - 1)
+
+
+#Cross Validation to Estimate Error
+num_classes <- length(unique(liver_data$Stage))
+
+xgb_params <- list("objective" = "multi:softprob",
+                   "eval_metric" = "mlogloss",
+                   "num_class" = num_classes)
+nround    <- 50 # number of XGBoost rounds
+cv.nfold  <- 5
+
+# Fit cv.nfold * cv.nround XGB models and save OOF predictions
+cv_model <- xgb.cv(params = xgb_params,
+                   data = dtrain, 
+                   nrounds = nround,
+                   nfold = cv.nfold,
+                   verbose = FALSE,
+                   prediction = TRUE)
+```
+
+
+
+```{r}
+
+# Creating dataframe for cv results
+cv_prediction <- data.frame(cv_model$pred) %>%
+  mutate(max_prob = max.col(., ties.method = "last"), label = train_data$Stage)
+
+head(cv_prediction)
+```
+
+```{r}
+# Confusion Matrix
+confusionMatrix(factor(cv_prediction$max_prob),
+                factor(cv_prediction$label))
+```
+
+```{r}
+# Fitting XGBoost
+bst_model <- xgboost(params = xgb_params,
+                       data = dtrain,
+                       nrounds = nround)
+```
+
+```{r}
+
+# Predicting on test data
+xgb_preds <- predict(bst_model, newdata = dtest)
+
+# Dataframe of predictions
+test_pred <- matrix(xgb_preds, nrow = num_classes,
+                          ncol=length(xgb_preds)/num_classes) %>%
+  t() %>%
+  data.frame() %>%
+  mutate(label = test_data$Stage,
+         max_prob = max.col(., "last"))
+
+# confusion matrix of test set
+confusionMatrix(factor(test_pred$max_prob),
+                factor(test_pred$label))
+```
+
+
+ 
